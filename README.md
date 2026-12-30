@@ -31,6 +31,29 @@ always feels like part of the display rather than a window sitting on it.
 
 If you like it, a ⭐ helps other people find it.
 
+## This fork
+
+A version of [Veylit by code-savan](https://github.com/code-savan/veylit) whose floating note saves to
+[Konuq](https://apps.apple.com/app/id6766824990), my journaling app. Everything else is the original project's work,
+so if you want Veylit itself, use the original: the downloads and Homebrew install below are theirs and don't include these changes.
+
+**What's different**
+
+- **Choose where notes are saved.** Settings › Notes offers Konuq, Apple Notes or only this Mac.
+- **Konuq gets a note when you close it,** with its title, bold, italic and pictures, and stays in the background.
+  If Konuq is asleep or closed, the note waits in Veylit until you open it.
+- **Sent notes open read-only in Veylit,** with a button to edit them in Konuq, so neither app overwrites the other.
+- **Clearer note window.** The Notes and New buttons have names, and the shortcuts for a new note and for closing are written at the bottom.
+- **No automatic updates.** An update from the original would remove these changes, so the updater is off.
+
+**If you build it yourself,** saving to Konuq most likely won't work: the notes pass through a folder that macOS keeps for
+apps signed by Konuq's developer. Pick Apple Notes or only this Mac in Settings › Notes, and the rest works as usual.
+This version has its own app ID, so use `com.deruloop.veylit` in place of `app.veylit.mac` in the commands below.
+The anonymous daily count still goes to the original project, and can be turned off in Settings › About.
+
+The code is in [`src/Konuq.swift`](src/Konuq.swift) and [`src/Notes.swift`](src/Notes.swift), with tests in
+[`tests/KonuqTests.swift`](tests/KonuqTests.swift). Ideas and feedback are welcome.
+
 ## Install
 
 **Download:** grab [Veylit.dmg](https://github.com/code-savan/veylit/releases/latest/download/Veylit.dmg), open it and drag Veylit to Applications.
@@ -160,6 +183,7 @@ their frames with `veylit://tourframes` (see `src/TourFrame.swift`), and ffmpeg 
 | `src/ClipSource.swift`, `ClipLook.swift` | Where a copy came from, and pasting it with its source |
 | `src/Notes.swift`, `NoteWindow.swift` | Floating notes, saving to Apple Notes, the note window |
 | `src/Spaces.swift`, `SpaceMap.swift`, `SpacePictures.swift`, `WindowDrag.swift` | The Desktops tab: reading and changing desktops, its card, pictures, carrying windows |
+| `src/Konuq.swift` | Saving floating notes to Konuq (this fork) |
 | `src/Privacy.swift` | Automatic privacy mode |
 | `src/IPhoneActivities.swift` | iPhone Live Activities bridge |
 | `src/AudioOutputs.swift` | Output device list and switching |
