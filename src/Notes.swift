@@ -1,5 +1,5 @@
-// Floating notes. What you write is kept on this Mac first, then saved to the
-// Notes app if you connect it. Veylit only rewrites a note when it can carry
+// Floating notes. What you write is kept on this Mac first, then saved to Konuq
+// or the Notes app, whichever you chose. Veylit only rewrites a note when it can carry
 // everything in it: anything else opens in Notes instead.
 
 import AppKit
@@ -195,9 +195,12 @@ struct NoteDoc: Codable, Identifiable, Equatable {
     var html = ""
     /// The note as the Notes app last had it, to spot changes made there.
     var theirs: String?
+    /// The note's id in Konuq, once it's there.
+    var konuqID: Int64?
     var edited = Date()
     var dirty = false
     var viewOnly = false
+    var kept: Bool { notesID != nil || konuqID != nil }
     var lines: [NoteLine] { NoteHTML.read(html).lines }
     var title: String { lines.lazy.map { $0.text.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? (NoteHTML.blank(lines) ? "New note" : "Picture") }
 }
@@ -206,13 +209,23 @@ struct NoteDoc: Codable, Identifiable, Equatable {
 final class NotesModel {
     static let shared = NotesModel()
     enum State: Equatable { case idle, saving, saved, refused, failed, changed, gone }
+    /// Where notes are saved.
+    enum Place: String { case mac, notes, konuq
+        var name: String { self == .konuq ? "Konuq" : "Notes" }
+    }
 
     /// The open note first, then any not yet in the Notes app.
     private(set) var docs: [NoteDoc] = [NoteDoc()]
     private(set) var state: State = .idle
     private(set) var rows: [AppleNotes.Row] = []
     private(set) var loading = false
-    private(set) var connected = P.bool("notesConnected", false)
+    private(set) var place = Place(rawValue: P.defaults.string(forKey: "notesPlace") ?? "") ?? firstPlace
+    /// Konuq, unless Apple Notes was already connected. Only in the real app: tests never reach Konuq.
+    private static var firstPlace: Place {
+        if P.bool("notesConnected", false) { return .notes }
+        return P.realApp && Konuq.installed ? .konuq : .mac
+    }
+    private var connected: Bool { place == .notes }
     var asked = P.bool("notesAsked", false) { didSet { P.set(asked, "notesAsked") } }
     var search = ""
     var sidebar = false { didSet { if sidebar { Task { await refresh() } } } }
@@ -224,11 +237,18 @@ final class NotesModel {
     @ObservationIgnored private var mine = P.defaults.dictionary(forKey: "notesMine") as? [String: Int] ?? [:]
     @ObservationIgnored private var typing: Task<Void, Never>?
     @ObservationIgnored private var pushing = false
+    @ObservationIgnored private var asleep = false
     @ObservationIgnored private var opening = 0
+    /// Notes already in Konuq, newest first. Konuq can't be asked, so Veylit remembers its own.
+    @ObservationIgnored private var sent: [Konuq.Sent] = []
+    /// The note is on screen, so there may be more to come.
+    @ObservationIgnored var writing: () -> Bool = { NoteWindow.shared.isOpen && !NoteWindow.shared.leaving }
 
     var current: NoteDoc { docs[0] }
+    /// The open note is in the app you save to.
+    var isThere: Bool { place == .notes ? current.notesID != nil : place == .konuq && current.konuqID != nil }
     /// Notes that exist only in Veylit so far.
-    var local: [NoteDoc] { docs.dropFirst().filter { $0.notesID == nil }.sorted { $0.edited > $1.edited } }
+    var local: [NoteDoc] { docs.dropFirst().filter { !$0.kept }.sorted { $0.edited > $1.edited } }
     var found: [AppleNotes.Row] {
         let q = search.trimmingCharacters(in: .whitespaces)
         return Array((q.isEmpty ? rows : rows.filter { $0.name.localizedCaseInsensitiveContains(q) }).prefix(80))
@@ -244,6 +264,7 @@ final class NotesModel {
     }
 
     init() {
+        if let d = try? Data(contentsOf: Self.folder.appendingPathComponent("konuq.json")), let l = try? JSONDecoder().decode([Konuq.Sent].self, from: d) { sent = l }
         if let d = try? Data(contentsOf: Self.folder.appendingPathComponent("notes.json")), let l = try? JSONDecoder().decode([NoteDoc].self, from: d), !l.isEmpty { docs = l }
         else if !Activities.shared.note.isEmpty {
             // The one note that used to live in the notch comes along.
@@ -284,9 +305,9 @@ final class NotesModel {
 
     private func open(_ doc: NoteDoc) {
         typing?.cancel(); commit(); opening += 1
-        docs.removeAll { $0.id == doc.id || (!$0.dirty && $0.notesID != nil) || NoteHTML.blank($0.lines) }
+        docs.removeAll { $0.id == doc.id || (!$0.dirty && $0.kept) || NoteHTML.blank($0.lines) }
         docs.insert(doc, at: 0)
-        state = doc.notesID != nil && !doc.dirty ? .saved : .idle
+        state = doc.kept && !doc.dirty ? .saved : .idle
         Activities.shared.note = NoteHTML.plain(doc.lines)
         save()
         show?(doc.lines, doc.viewOnly)
@@ -294,12 +315,14 @@ final class NotesModel {
     }
 
     func new() { open(NoteDoc()) }
+    /// Tests: a note as it was left earlier.
+    func reopen(_ d: NoteDoc) { docs[0] = d; show?(d.lines, d.viewOnly) }
     func open(local id: UUID) { if let d = docs.first(where: { $0.id == id }) { open(d) } }
     func delete(local id: UUID) { guard id != current.id else { return }; docs.removeAll { $0.id == id }; save() }
 
     /// From Shortcuts: adds a line to the open note.
     func add(_ text: String) {
-        commit()
+        commit(); settle()
         if current.viewOnly { new() }
         var lines = current.html.isEmpty ? [] : current.lines
         if lines.isEmpty { lines = Self.lines(text) } else { lines += Self.lines(text).map { NoteLine(pieces: $0.pieces) } }
@@ -312,13 +335,21 @@ final class NotesModel {
 
     // MARK: the Notes app
 
-    func connect() { asked = true; connected = true; P.set(true, "notesConnected"); state = .idle; Task { await push(); await refresh() } }
-    func disconnect() { connected = false; P.set(false, "notesConnected"); rows = []; state = .idle }
-    func openPermission() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!) }
+    func choose(_ p: Place) {
+        asked = true; place = p; rows = []; state = .idle
+        P.set(p.rawValue, "notesPlace"); P.set(p == .notes, "notesConnected")
+        Task {
+            // macOS asks about Konuq's folder now, not when you close your first note.
+            if p == .konuq { do { try await Konuq.check() } catch { fail(error) } }
+            await push(); await refresh()
+        }
+    }
+    func openPermission() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(place == .konuq ? "Privacy" : "Privacy_Automation")")!) }
 
-    private func fail(_ e: Error) { state = (e as? AppleNotes.Failure) == .refused ? .refused : .failed }
+    private func fail(_ e: Error) { state = (e as? AppleNotes.Failure) == .refused || (e as? Konuq.Failure) == .refused ? .refused : .failed }
 
     func refresh() async {
+        if place == .konuq { rows = sent.map { .init(id: String($0.id), name: $0.name, date: $0.date.timeIntervalSince1970) } }
         guard connected, !loading else { return }
         loading = true; defer { loading = false }
         do { rows = try await AppleNotes.ask(["list"], as: [AppleNotes.Row].self).sorted { $0.date > $1.date } } catch { fail(error) }
@@ -333,6 +364,12 @@ final class NotesModel {
     }
 
     func open(_ row: AppleNotes.Row) async {
+        if place == .konuq {
+            guard let s = sent.first(where: { String($0.id) == row.id }), s.id != current.konuqID else { return }
+            // Read it here. Konuq only comes up if you ask for it, or if there's no copy to show.
+            if let html = s.html { open(NoteDoc(html: html, konuqID: s.id, edited: s.date, viewOnly: true)) } else { showInKonuq(s.id) }
+            return
+        }
         if row.id == current.notesID { return }
         if let d = docs.first(where: { $0.notesID == row.id && $0.dirty }) { open(d); return }
         opening += 1; let ticket = opening
@@ -348,6 +385,10 @@ final class NotesModel {
     }
 
     func push() async {
+        if place == .konuq { await pushToKonuq() } else { await pushToNotes() }
+    }
+
+    private func pushToNotes() async {
         guard connected, !pushing else { return }
         pushing = true; defer { pushing = false }
         while let doc = docs.first(where: { $0.dirty && !$0.viewOnly && !NoteHTML.blank($0.lines) && !(state == .changed && $0.id == current.id) }) {
@@ -377,6 +418,69 @@ final class NotesModel {
         }
     }
 
+    /// Clicking this one brings Konuq up, because Veylit kept no copy of it.
+    func onlyInKonuq(_ row: AppleNotes.Row) -> Bool { place == .konuq && sent.first { String($0.id) == row.id }?.html == nil }
+
+    // MARK: Konuq
+
+    /// Notes Konuq was asleep for go when you open it.
+    func watchKonuq() {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+            guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Konuq.bundleID else { return }
+            // A moment for Konuq to draw itself first.
+            Task { @MainActor in try? await Task.sleep(for: .seconds(0.7)); await NotesModel.shared.konuqOpened() }
+        }
+    }
+
+    /// It can take a moment to wake up, so a few tries.
+    func konuqOpened() async {
+        guard place == .konuq else { return }
+        for _ in 0..<4 {
+            asleep = false; await push()
+            guard asleep, Konuq.inFront() else { return }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// Coming back to a note Konuq already has: it's edited there now.
+    func settle() {
+        guard place == .konuq, isThere, !current.dirty, !current.viewOnly else { return }
+        docs[0].viewOnly = true; save(); show?(current.lines, true)
+    }
+
+    /// Sends what's finished, if Konuq is awake. Otherwise it waits.
+    private func pushToKonuq() async {
+        guard !pushing else { return }
+        pushing = true; defer { pushing = false }
+        while let doc = docs.first(where: { $0.dirty && !$0.viewOnly && !NoteHTML.blank($0.lines) && !($0.id == current.id && writing()) }) {
+            if doc.id == current.id { state = .saving }
+            do {
+                let id = try await Konuq.send(doc.lines)
+                sent.removeAll { $0.id == id }; sent.insert(.init(id: id, name: doc.title, date: Date(), html: doc.html.utf8.count < 1_000_000 ? doc.html : nil), at: 0); sent = Array(sent.prefix(50))
+                if let d = try? JSONEncoder().encode(sent) { try? d.write(to: Self.folder.appendingPathComponent("konuq.json"), options: .atomic) }
+                if let i = docs.firstIndex(where: { $0.id == doc.id }) {
+                    docs[i].konuqID = id
+                    if docs[i].html == doc.html { docs[i].dirty = false }
+                    if i == 0, !docs[i].dirty { state = .saved }
+                }
+                docs = docs.enumerated().filter { $0.offset == 0 || $0.element.dirty }.map(\.element)
+                save(); await refresh()
+            } catch {
+                // Nothing wrong: it goes when you open Konuq.
+                if let e = error as? Konuq.Failure, e == .asleep || e == .silent { asleep = e == .asleep; state = .idle; return }
+                fail(error)
+                // The note is usually closed by now, so say it where it can be seen.
+                if !writing() { LiveCenter.shared.post(title: "Note not in Konuq yet", detail: (error as? Konuq.Failure) == .older ? "It's safe in Veylit. This Konuq is older than the one your notes were last opened with." : "It's safe in Veylit, which tries again next time you open Konuq.", kind: "note", notify: false) }
+                return
+            }
+        }
+    }
+
+    private func showInKonuq(_ id: Int64) {
+        NoteWindow.shared.hide()
+        Task { do { try await Konuq.show(id) } catch { fail(error) } }
+    }
+
     // The same note changed in both places: you choose.
     func keepMine() { docs[0].notesID = nil; docs[0].theirs = nil; docs[0].dirty = true; state = .idle; save(); Task { await push(); await refresh() } }
     func useTheirs() async {
@@ -385,7 +489,8 @@ final class NotesModel {
         do { let d = try await fetch(id); guard current.id == was else { return }; docs[0] = d; state = .saved; save(); show?(d.lines, d.viewOnly) } catch { fail(error) }
     }
     func retry() { state = .idle; Task { await push(); if sidebar { await refresh() } } }
-    func showInNotes() {
+    func showThere() {
+        if place == .konuq, let id = current.konuqID { showInKonuq(id); return }
         guard let id = current.notesID else { return }
         NoteWindow.shared.hide()
         Task { do { _ = try await AppleNotes.ask(["show", id], as: [String: String].self) } catch { fail(error) } }

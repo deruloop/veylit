@@ -73,7 +73,7 @@ final class LiveCenter: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var lastPermissionRefresh = Date.distantPast
 
     private var center: UNUserNotificationCenter? {
-        Bundle.main.bundleIdentifier == "app.veylit.mac" ? UNUserNotificationCenter.current() : nil
+        P.realApp ? UNUserNotificationCenter.current() : nil
     }
 
     func start() {

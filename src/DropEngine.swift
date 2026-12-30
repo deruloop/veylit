@@ -76,7 +76,7 @@ extension P {
     static let testCopy = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
     /// Where Veylit keeps its own files. A test copy gets a folder of its own, so it never touches real notes or clipboard history.
     /// Test copies and test programs keep to a folder of their own.
-    private static let realApp = Bundle.main.bundleIdentifier == "app.veylit.mac"
+    static let realApp = Bundle.main.bundleIdentifier == "com.deruloop.veylit"
     nonisolated(unsafe) static var supportRoot: URL?   // set by tests
     static func support(_ name: String) -> URL {
         if let supportRoot { return supportRoot.appendingPathComponent(name, isDirectory: true) }

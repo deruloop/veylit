@@ -42,7 +42,7 @@ final class NoteWindow {
     var isKey: Bool { panel?.isVisible == true && panel?.isKeyWindow == true }
 
     /// Fading out. A press during that time brings the note straight back.
-    private var leaving = false
+    private(set) var leaving = false
 
     /// Puts the note away only when it's in front of you and being typed in. Anything else, such as a
     /// note left on another desktop or behind a full screen app, brings it to you.
@@ -61,8 +61,9 @@ final class NoteWindow {
         leaving = false
         if back { focus(); panel.animator().alphaValue = 1 }
         else if !panel.isVisible {
-            let fresh = !resume && (P.defaults.string(forKey: "notesStart") ?? "new") == "new" && Date().timeIntervalSince(hidden) > 300
-            if fresh, !NoteHTML.blank(m.current.lines) { m.new() } else { Task { await m.catchUp() } }
+            // A note Konuq already has can't be carried on here, so start another.
+            let fresh = !resume && (P.defaults.string(forKey: "notesStart") ?? "new") == "new" && (Date().timeIntervalSince(hidden) > 300 || (m.place == .konuq && m.isThere))
+            if fresh, !NoteHTML.blank(m.current.lines) { m.new() } else { m.settle(); Task { await m.catchUp() } }
             if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(panel.frame.insetBy(dx: 60, dy: 60)) }) { place(panel) }
             panel.alphaValue = 0
             focus()
@@ -388,57 +389,74 @@ struct NoteWindowView: View {
         .environment(\.colorScheme, .dark).foregroundStyle(Ink.primary)
     }
 
+    /// With names where there's room, and only symbols in a narrow window.
     private var toolbar: some View {
+        ViewThatFits(in: .horizontal) { tools(named: true); tools(named: false) }
+            .padding(.horizontal, 10).frame(height: 44)
+            .background(WindowDragArea())
+    }
+
+    private func tools(named: Bool) -> some View {
         let m = NotesModel.shared, t = NoteWindow.shared.text
         return HStack(spacing: 2) {
-            tool("sidebar.left", "Your notes (⌘\\)") { withAnimation(Motion.pick(Motion.smooth)) { m.sidebar.toggle() } }
+            tool("sidebar.left", "Your notes (⌘\\)", label: named ? "Notes" : nil) { withAnimation(Motion.pick(Motion.smooth)) { m.sidebar.toggle() } }
             Spacer()
             if !m.current.viewOnly {
                 tool("bold", "Bold (⌘B)") { t.toggle(.bold) }
                 tool("italic", "Italic (⌘I)") { t.toggle(.italic) }
                 tool("photo", "Add a picture") { NoteWindow.shared.addPicture() }
             }
-            tool("square.and.pencil", "New note (⌘N)") { m.new() }
+            tool("square.and.pencil", "Keep this one and start another (⌘N)", label: named ? "New" : nil) { m.new() }
             Menu {
                 Toggle("Show First Line in the Notch", isOn: Binding(get: { Activities.shared.taskPinned }, set: { on in withAnimation(Motion.pick(Motion.smooth)) { Activities.shared.taskPinned = on } }))
-                if m.current.notesID != nil { Button("Open in Notes") { m.showInNotes() } }
+                if m.isThere { Button("Open in \(m.place.name)") { m.showThere() } }
                 Button("Notes Settings…") { AppDelegate.shared?.openSettings(pane: .notes) }
             } label: { Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).frame(width: 28, height: 28) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
             tool("xmark", "Close (esc)") { NoteWindow.shared.hide() }
         }
-        .padding(.horizontal, 10).frame(height: 44)
-        .background(WindowDragArea())
     }
 
-    private func tool(_ symbol: String, _ name: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Image(systemName: symbol).font(.system(size: 13, weight: .medium)) }
-            .buttonStyle(IconButtonStyle(size: 28)).help(name).accessibilityLabel(name)
+    @ViewBuilder private func tool(_ symbol: String, _ name: String, label: String? = nil, _ run: @escaping () -> Void) -> some View {
+        if let label {
+            Button(action: run) {
+                HStack(spacing: 5) { Image(systemName: symbol).font(.system(size: 12, weight: .medium)); Text(label).font(.system(size: 12, weight: .medium)) }.fixedSize()
+            }
+            .buttonStyle(ChipButtonStyle()).help(name).accessibilityLabel(name)
+        } else {
+            Button(action: run) { Image(systemName: symbol).font(.system(size: 13, weight: .medium)) }
+                .buttonStyle(IconButtonStyle(size: 28)).help(name).accessibilityLabel(name)
+        }
     }
 
     @ViewBuilder private var bottom: some View {
         let m = NotesModel.shared
         VStack(alignment: .leading, spacing: 8) {
-            if !m.connected && !m.asked {
-                Text("Save your notes to the Notes app? You'll have them on your iPhone too, if Notes uses iCloud.").fixedSize(horizontal: false, vertical: true)
-                HStack { Button("Connect Notes") { m.connect() }.buttonStyle(ChipButtonStyle(prominent: true)).fixedSize(); Button("Not Now") { m.asked = true }.buttonStyle(ChipButtonStyle()) }
+            if m.place == .mac && !m.asked {
+                Text("Save your notes to another app too? You'll have them on your iPhone as well, if that app syncs.").fixedSize(horizontal: false, vertical: true)
+                HStack { if Konuq.installed { Button("Konuq") { m.choose(.konuq) }.buttonStyle(ChipButtonStyle(prominent: true)).fixedSize() }; Button("Apple Notes") { m.choose(.notes) }.buttonStyle(ChipButtonStyle(prominent: !Konuq.installed)).fixedSize(); Button("Not Now") { m.asked = true }.buttonStyle(ChipButtonStyle()) }
             } else if m.state == .refused {
-                Text("Veylit isn't allowed to use Notes yet. This note is safe on this Mac.").fixedSize(horizontal: false, vertical: true)
+                Text("Veylit isn't allowed to use \(m.place.name) yet. This note is safe on this Mac.").fixedSize(horizontal: false, vertical: true)
                 HStack { Button("Open System Settings") { m.openPermission() }.buttonStyle(ChipButtonStyle(prominent: true)); Button("Try Again") { m.retry() }.buttonStyle(ChipButtonStyle()) }
             } else if m.state == .changed {
                 Text("This note was also changed in Notes.").fixedSize(horizontal: false, vertical: true)
                 HStack { Button("Use That One") { Task { await m.useTheirs() } }.buttonStyle(ChipButtonStyle(prominent: true)); Button("Save Mine as a New Note") { m.keepMine() }.buttonStyle(ChipButtonStyle()) }
             } else if m.current.viewOnly {
                 HStack {
-                    Text("Edit this one in Notes, so nothing in it is lost.").fixedSize(horizontal: false, vertical: true)
+                    Text(m.place == .konuq ? "As it was sent. Edit it in Konuq." : "Edit this one in \(m.place.name), so nothing in it is lost.").fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Open in Notes") { m.showInNotes() }.buttonStyle(ChipButtonStyle(prominent: true))
+                    Button("Open in \(m.place.name)") { m.showThere() }.buttonStyle(ChipButtonStyle(prominent: true))
                 }
             } else {
                 HStack(spacing: 5) {
-                    if m.state == .failed { Text("Couldn't reach Notes. Safe on this Mac."); Button("Try Again") { m.retry() }.buttonStyle(ChipButtonStyle()) }
-                    else { Text(status) }
-                    Spacer()
+                    if m.state == .failed { Text("Couldn't reach \(m.place.name). Safe on this Mac."); Button("Try Again") { m.retry() }.buttonStyle(ChipButtonStyle()) }
+                    else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack { Text(status).fixedSize(); Spacer(); Text("⌘N new   esc close").foregroundStyle(Ink.tertiary).fixedSize() }
+                            Text(status).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
                 .frame(minHeight: 18)
             }
@@ -450,9 +468,10 @@ struct NoteWindowView: View {
 
     private var status: String {
         let m = NotesModel.shared
-        if m.state == .saving { return "Saving to Notes…" }
+        if m.state == .saving { return "Saving to \(m.place.name)…" }
         if m.current.html.isEmpty { return "Paste or drop a picture anywhere" }
-        return m.connected && m.current.notesID != nil && !m.current.dirty ? "Saved in Notes" : "Saved on this Mac"
+        if m.isThere && !m.current.dirty { return "Saved in \(m.place.name)" }
+        return m.place == .konuq ? "Saved, waiting for Konuq" : "Saved on this Mac"
     }
 }
 
@@ -473,17 +492,17 @@ private struct NoteSidebar: View {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         row(m.current.title, date: m.current.edited, selected: true) {}
                         ForEach(m.local) { d in
-                            row(d.title, date: d.edited, selected: false) { m.open(local: d.id) }
+                            row(d.title, date: d.edited, note: m.place == .konuq ? "Waiting for Konuq" : nil, selected: false) { m.open(local: d.id) }
                                 .contextMenu { Button("Delete", role: .destructive) { m.delete(local: d.id) } }
                         }
-                        ForEach(m.found.filter { $0.id != m.current.notesID }) { r in
-                            row(r.name.isEmpty ? "New note" : r.name, date: Date(timeIntervalSince1970: r.date), selected: false) { Task { await m.open(r) } }
+                        ForEach(m.found.filter { $0.id != m.current.notesID && $0.id != m.current.konuqID.map(String.init) }) { r in
+                            row(r.name.isEmpty ? "New note" : r.name, date: Date(timeIntervalSince1970: r.date), note: m.place == .konuq ? (m.onlyInKonuq(r) ? "In Konuq ↗" : "In Konuq") : nil, selected: false) { Task { await m.open(r) } }
                         }
                     }
                     .padding(.horizontal, 6)
                 }
                 if m.loading && m.rows.isEmpty { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Asking Notes…") }.font(.system(size: 11.5)).foregroundStyle(Ink.secondary).padding(10) }
-                else if !m.connected && m.asked { Button("Connect Notes") { m.connect() }.buttonStyle(ChipButtonStyle()).padding(10) }
+                else if m.place == .mac && m.asked { Button("Notes Settings…") { AppDelegate.shared?.openSettings(pane: .notes) }.buttonStyle(ChipButtonStyle()).padding(10) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -492,11 +511,11 @@ private struct NoteSidebar: View {
 
     private func message(_ s: String) -> some View { Text(s).font(.system(size: 12)).foregroundStyle(Ink.secondary).multilineTextAlignment(.center).padding().frame(maxHeight: .infinity) }
 
-    private func row(_ title: String, date: Date, selected: Bool, open: @escaping () -> Void) -> some View {
+    private func row(_ title: String, date: Date, note: String? = nil, selected: Bool, open: @escaping () -> Void) -> some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month())).font(.system(size: 11)).foregroundStyle(Ink.secondary)
+                Text([Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month()), note].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).font(.system(size: 11)).foregroundStyle(Ink.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(selected ? 0.14 : 0)))

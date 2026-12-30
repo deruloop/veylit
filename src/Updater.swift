@@ -25,6 +25,9 @@ final class Updater {
     /// the maintainer's Mac (~/.veylit/update-signing-key).
     nonisolated static let publicKey = "+lYPkOmN/f8/XrazY6+cKtyvmlowf8dD5/tR0WFh08M="
     static let repo = "code-savan/veylit"
+    /// This copy has changes of its own. An update from the original project would remove them,
+    /// so it neither looks for updates nor installs any.
+    nonisolated static let custom = true
 
     enum State: Equatable {
         case idle, checking, upToDate, available(String), downloading(Double), ready(String), failed(String)
@@ -47,6 +50,7 @@ final class Updater {
     // MARK: schedule
 
     func start() {
+        guard !Updater.custom else { return }
         let t = Timer(timeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { Updater.shared.checkIfDue() } }
         t.tolerance = 300
         RunLoop.main.add(t, forMode: .common)
@@ -64,6 +68,7 @@ final class Updater {
     // MARK: check
 
     func check(userInitiated: Bool) {
+        if Updater.custom { state = .failed("This is your own version of Veylit, so updates are off."); return }
         if case .checking = state { return }
         if case .downloading = state { return }
         if case .ready = state { return }

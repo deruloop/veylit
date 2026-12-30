@@ -544,10 +544,14 @@ private struct NotesPane: View {
                 Text("If you close the note and come back within five minutes, you carry on where you were.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Toggle("Save to Apple Notes", isOn: Binding(get: { m.connected }, set: { $0 ? m.connect() : m.disconnect() }))
+                Picker("Save notes to", selection: Binding(get: { m.place }, set: { m.choose($0) })) {
+                    if Konuq.installed || m.place == .konuq { Text("Konuq").tag(NotesModel.Place.konuq) }
+                    Text("Apple Notes").tag(NotesModel.Place.notes)
+                    Text("Only this Mac").tag(NotesModel.Place.mac)
+                }
                 if m.refused { Button("Allow in System Settings…") { m.openPermission() } }
-            } header: { Text("Apple Notes") } footer: {
-                Text("New notes go to your Notes app, and you can open your existing ones from the side panel. macOS asks once. Notes with checklists, tables, scans or sharing open in Apple Notes instead, so nothing in them is lost. Without this, notes stay in Veylit on this Mac.")
+            } header: { Text("Saving") } footer: {
+                Text("Notes go to Konuq when you close them, without bringing it up. If Konuq is asleep or closed, they wait in Veylit until you open it. Until a note is in Konuq you can change it here; after that, edit it there.\n\nApple Notes gets a note as you type, and the side panel opens your existing ones. macOS asks once. Notes with checklists, tables, scans or sharing open in Apple Notes instead, so nothing in them is lost.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -640,11 +644,11 @@ private struct AboutPane: View {
             Text("A Dynamic Island for your Mac. Local, private and open source.")
                 .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 4)
             UpdateBox().padding(.top, 10)
-            HStack(spacing: 16) {
+            if !Updater.custom { HStack(spacing: 16) {
                 Toggle("Check for updates automatically", isOn: $autoCheck)
                 Toggle("Download and install them", isOn: $autoDownload).disabled(!autoCheck)
             }
-            .toggleStyle(.checkbox).font(.system(size: 12)).padding(.top, 2)
+            .toggleStyle(.checkbox).font(.system(size: 12)).padding(.top, 2) }
             Toggle("Count this Mac anonymously", isOn: $shareStats)
                 .toggleStyle(.checkbox).font(.system(size: 12))
                 .help("Once a day Veylit sends a random ID, its version, the macOS version and the chip type, so we know how many Macs use it. Nothing about you or what you do.")

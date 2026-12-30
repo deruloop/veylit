@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["VEYLIT_SKIP_CAL"] == nil { CalendarEngine.shared.start() }
         LiveCenter.shared.start()
         Activities.shared.restoreShelf()
+        NotesModel.shared.watchKonuq()
         if env["VEYLIT_SKIP_BT"] == nil { BluetoothEngine.shared.start() }
         ClipboardModel.shared.start()
         PetStage.shared.schedule(first: true)
@@ -378,6 +379,13 @@ enum Debug {
             if let path = q("film") { IslandController.shared?.film(to: path, seconds: Double(q("seconds") ?? "5") ?? 5) }
             if let path = q("frames") { try? "\(PetStage.shared.canvas?.frames ?? -1) \(PetStage.shared.floor)".write(toFile: path, atomically: true, encoding: .utf8) }
         case "/endfocus": Activities.shared.reset()
+        case "/konuq":      // may Veylit use Konuq's folder? Sends nothing.
+            let path = q("path") ?? NSTemporaryDirectory() + "veylit-konuq.txt"
+            Task { var r = "installed \(Konuq.installed), saving to \(NotesModel.shared.place.rawValue), "
+                do { try await Konuq.check(); r += "allowed" } catch { r += "\(error)" }
+                // An empty note: Konuq answers "failed" and makes nothing, which shows it's listening.
+                if q("ask") == "1" { do { _ = try await Konuq.send([], wait: 5); r += ", made a note" } catch { r += ", answer: \(error)" } }
+                try? r.write(toFile: path, atomically: true, encoding: .utf8) }
         case "/snapshot":
             let path = q("path") ?? NSTemporaryDirectory() + "veylit-island.png"
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(q("delay") ?? "0.9") ?? 0.9)) { IslandController.shared?.snapshot(to: path) }
